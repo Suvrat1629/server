@@ -1961,7 +1961,7 @@ inline lsn_t log_t::write_checkpoint(lsn_t checkpoint, lsn_t end_lsn) noexcept
 #endif
         {
           ut_ad(resize_target == os_file_get_size(log.m_file));
-          ut_ad(write_lsn <= first_lsn + resize_target);
+          ut_ad(write_lsn - first_lsn <= resize_target);
 
           memset_aligned<512>(c, 0, write_size);
 
