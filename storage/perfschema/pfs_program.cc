@@ -104,7 +104,13 @@ void cleanup_program_hash(void)
   }
 }
 
+/*
+  A routine name is keyed by its weights in utf8mb3_general_ci, the collation
+  of mysql.proc.name, so all spellings of the name share one record.
+  Other names and the schema name are keyed lower cased.
+*/
 static void set_program_key(PFS_program_key *key,
+                            char *object_name_buf,
                             enum_object_type object_type,
                             const char *object_name, uint object_name_length,
                             const char *schema_name, uint schema_name_length)
@@ -112,26 +118,9 @@ static void set_program_key(PFS_program_key *key,
   assert(object_name_length <= COL_OBJECT_NAME_SIZE);
   assert(schema_name_length <= COL_OBJECT_SCHEMA_SIZE);
 
-  /*
-    To make sure generated key is case insensitive,
-    convert object_name/schema_name to lowercase.
-   */
-
   char *ptr= &key->m_hash_key[0];
 
   ptr[0]= object_type;
-  ptr++;
-
-  if (object_name_length > 0)
-  {
-    char tmp_object_name[COL_OBJECT_NAME_SIZE + 1];
-    memcpy(tmp_object_name, object_name, object_name_length);
-    tmp_object_name[object_name_length]= '\0';
-    my_casedn_str(system_charset_info, tmp_object_name);
-    memcpy(ptr, tmp_object_name, object_name_length);
-    ptr+= object_name_length;
-  }
-  ptr[0]= 0;
   ptr++;
 
   if (schema_name_length > 0)
@@ -145,6 +134,31 @@ static void set_program_key(PFS_program_key *key,
   }
   ptr[0]= 0;
   ptr++;
+
+  if (object_name_length > 0)
+  {
+    char tmp_object_name[COL_OBJECT_NAME_SIZE + 1];
+    memcpy(tmp_object_name, object_name, object_name_length);
+    tmp_object_name[object_name_length]= '\0';
+    my_casedn_str(system_charset_info, tmp_object_name);
+    memcpy(object_name_buf, tmp_object_name, object_name_length);
+    switch (object_type)
+    {
+    case OBJECT_TYPE_FUNCTION:
+    case OBJECT_TYPE_PROCEDURE:
+    case OBJECT_TYPE_PACKAGE:
+    case OBJECT_TYPE_PACKAGE_BODY:
+      ptr+= my_charset_utf8mb3_general_ci.strnxfrm(ptr,
+                                                    object_name_length * 2,
+                                                    object_name_length,
+                                                    object_name,
+                                                    object_name_length, 0);
+      break;
+    default:
+      memcpy(ptr, tmp_object_name, object_name_length);
+      ptr+= object_name_length;
+    }
+  }
 
   key->m_key_length= static_cast<uint>(ptr - &key->m_hash_key[0]);
 }
@@ -197,7 +211,8 @@ find_or_create_program(PFS_thread *thread,
 
   /* Prepare program key */
   PFS_program_key key;
-  set_program_key(&key, object_type,
+  char key_object_name[COL_OBJECT_NAME_SIZE];
+  set_program_key(&key, key_object_name, object_type,
                   object_name, object_name_length,
                   schema_name, schema_name_length);
 
@@ -240,9 +255,10 @@ search:
     pfs->m_key.m_key_length= key.m_key_length;
     pfs->m_type= object_type;
 
-    pfs->m_object_name= pfs->m_key.m_hash_key + 1;
+    memcpy(pfs->m_object_name_buf, key_object_name, object_name_length);
+    pfs->m_object_name= pfs->m_object_name_buf;
     pfs->m_object_name_length= object_name_length;
-    pfs->m_schema_name= pfs->m_object_name + object_name_length + 1;
+    pfs->m_schema_name= pfs->m_key.m_hash_key + 1;
     pfs->m_schema_name_length= schema_name_length;
     pfs->m_enabled= is_enabled;
     pfs->m_timed= is_timed;
@@ -292,7 +308,8 @@ void drop_program(PFS_thread *thread,
 
   /* Prepare program key */
   PFS_program_key key;
-  set_program_key(&key, object_type,
+  char key_object_name[COL_OBJECT_NAME_SIZE];
+  set_program_key(&key, key_object_name, object_type,
                   object_name, object_name_length,
                   schema_name, schema_name_length);
 
